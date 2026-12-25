@@ -7,6 +7,9 @@ on:
   push:
     branches: [ main, master ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -56,3 +59,21 @@ jobs:
           name: WWMVR_CN_dxgi
           path: "**/dist/mod/dxgi.dll"
           if-no-files-found: error
+
+      # Also publish to a lightweight `build` branch so the DLL can be downloaded
+      # without GitHub login (Actions artifacts require authentication).
+      - name: Publish dxgi.dll to build branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          DLL="$(find "$GITHUB_WORKSPACE" -path '*/dist/mod/dxgi.dll' | head -1)"
+          cp "$DLL" "$RUNNER_TEMP/dxgi.dll"
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan build
+          git rm -rf --cached . -q
+          cp "$RUNNER_TEMP/dxgi.dll" ./dxgi.dll
+          git add -f dxgi.dll
+          git commit -m "Build dxgi.dll from ${{ github.sha }}"
+          git push -f origin HEAD:build

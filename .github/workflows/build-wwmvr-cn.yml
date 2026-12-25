@@ -12,7 +12,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # windows-2025 ships Visual Studio 2022 (17.x) with MSVC x64 toolset + Windows SDK 10.0.26100.
+    # windows-latest has rolled to VS 18 (2026) without VC/Tools/MSVC, which breaks the build.
+    runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,23 +24,18 @@ jobs:
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
           Write-Host "vswhere exists: $(Test-Path $vswhere)"
-          $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1).Trim()
+          $vs = (& $vswhere -latest -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
           Write-Host "VS installation: '$vs'"
-          if (-not $vs) { throw "vswhere could not locate Visual Studio" }
+          if (-not $vs) { throw "vswhere could not locate VS 2022 (17.x) with MSVC x64 toolset" }
           Write-Host "VS root entries: $((Get-ChildItem $vs -Name) -join ', ')"
           $msvc = Join-Path $vs "VC\Tools\MSVC"
           Write-Host "MSVC dir '$msvc' exists: $(Test-Path $msvc)"
-          if (Test-Path $msvc) { Write-Host "MSVC versions: $((Get-ChildItem $msvc -Name) -join ', ')" }
+          if (-not (Test-Path $msvc)) { throw "MSVC toolset missing under $msvc" }
+          Write-Host "MSVC versions: $((Get-ChildItem $msvc -Name) -join ', ')"
           $kits = "C:\Program Files (x86)\Windows Kits\10\Include"
           Write-Host "SDK dir exists: $(Test-Path $kits)"
           if (Test-Path $kits) { Write-Host "SDK versions: $((Get-ChildItem $kits -Name) -join ', ')" }
-          if (-not (Test-Path $msvc)) {
-            $setup = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\setup.exe"
-            Write-Host "Installing MSVC x64 toolset and Windows 11 SDK..."
-            & $setup modify --installPath "$vs" --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.Windows11SDK.26100 --quiet --norestart
-            Write-Host "MSVC exists after install: $(Test-Path $msvc)"
-          }
-          $vsUnix = '/' + $vs.Substring(0,1).ToLower() + $vs.Substring(1).Replace('\','/')
+          $vsUnix = '/' + $vs.Substring(0,1).ToLower() + $vs.Substring(2).Replace('\','/')
           Write-Host "VSDIR=$vsUnix"
           "VSDIR=$vsUnix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "VS_INSTALL_PATH=$vs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

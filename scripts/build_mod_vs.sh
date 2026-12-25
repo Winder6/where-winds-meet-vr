@@ -23,7 +23,7 @@ CFLAGS_WIN=(--target=x86_64-pc-windows-msvc /nologo /MT
 LDFLAGS_WIN=(/nologo /libpath:"$(w "$MS/lib/x64")" /libpath:"$(w "$KITS/Lib/$SDKVER/um/x64")" /libpath:"$(w "$KITS/Lib/$SDKVER/ucrt/x64")" /libpath:"$(w "$DEPS/openxr/x64/lib")")
 OUT="$HERE/dist/mod"; OBJ="$HERE/build/mod_vs"
 mkdir -p "$OBJ" "$OUT"
-CF=("${CFLAGS_WIN[@]}" /O2 /Zi /W3 -Wno-unused-function -Wno-microsoft-cast -Wno-unused-variable -Wno-missing-field-initializers
+CF=("${CFLAGS_WIN[@]}" /O2 /Zi /W3 /arch:AVX -Wno-unused-function -Wno-microsoft-cast -Wno-unused-variable -Wno-missing-field-initializers
   -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -DXR_NO_PROTOTYPES "-DWWMVR_XR_LOADER=\"$(w "$DEPS/openxr/x64/bin/openxr_loader.dll")\""
   /I"$(w "$HERE/third_party/renderdoc")" /I"$(w "$HERE/vrkit")" /I"$(w "$HERE/vrkit/third_party/imgui")" /I"$(w "$HERE/src/mod")")
 echo "VS $MSVCVER, SDK $SDKVER, $("$L/clang-cl" --version | head -1)"

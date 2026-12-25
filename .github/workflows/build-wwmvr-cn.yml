@@ -17,6 +17,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Locate Visual Studio and Windows SDK
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          Write-Host "vswhere exists: $(Test-Path $vswhere)"
+          $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1).Trim()
+          Write-Host "VS installation: '$vs'"
+          if (-not $vs) { throw "vswhere could not locate Visual Studio" }
+          Write-Host "VS root entries: $((Get-ChildItem $vs -Name) -join ', ')"
+          $msvc = Join-Path $vs "VC\Tools\MSVC"
+          Write-Host "MSVC dir '$msvc' exists: $(Test-Path $msvc)"
+          if (Test-Path $msvc) { Write-Host "MSVC versions: $((Get-ChildItem $msvc -Name) -join ', ')" }
+          $kits = "C:\Program Files (x86)\Windows Kits\10\Include"
+          Write-Host "SDK dir exists: $(Test-Path $kits)"
+          if (Test-Path $kits) { Write-Host "SDK versions: $((Get-ChildItem $kits -Name) -join ', ')" }
+          if (-not (Test-Path $msvc)) {
+            $setup = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\setup.exe"
+            Write-Host "Installing MSVC x64 toolset and Windows 11 SDK..."
+            & $setup modify --installPath "$vs" --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.Windows11SDK.26100 --quiet --norestart
+            Write-Host "MSVC exists after install: $(Test-Path $msvc)"
+          }
+          $vsUnix = '/' + $vs.Substring(0,1).ToLower() + $vs.Substring(1).Replace('\','/')
+          Write-Host "VSDIR=$vsUnix"
+          "VSDIR=$vsUnix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VS_INSTALL_PATH=$vs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Install LLVM 22.1.3 (clang-cl / lld-link)
         shell: pwsh
         run: |
@@ -27,7 +53,7 @@ jobs:
           Start-Process -FilePath $inst -ArgumentList "/S", "/D=$dir" -Wait -NoNewWindow
 
           # scripts/build_mod_vs.sh looks for clang-cl / lld-link in $VSDIR/VC/Tools/Llvm/x64/bin
-          $vsLlvm = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm"
+          $vsLlvm = Join-Path $env:VS_INSTALL_PATH "VC\Tools\Llvm"
           New-Item -ItemType Directory -Force -Path "$vsLlvm\x64" | Out-Null
           if (Test-Path "$vsLlvm\x64\bin") { Remove-Item "$vsLlvm\x64\bin" -Recurse -Force }
           Copy-Item "$dir\bin" "$vsLlvm\x64\bin" -Recurse -Force
@@ -48,9 +74,8 @@ jobs:
 
       - name: Build dxgi.dll
         shell: bash
-        env:
-          VSDIR: "/c/Program Files/Microsoft Visual Studio/2022/Enterprise"
         run: |
+          echo "VSDIR=$VSDIR MSVCVER=$MSVCVER SDKVER=$SDKVER WWMVR_DEPS=$WWMVR_DEPS"
           bash scripts/build_mod_vs.sh
 
       - name: Upload dxgi.dll

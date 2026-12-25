@@ -63,8 +63,27 @@ jobs:
 
       - name: Align SDKV with the packed Windows SDK version
         run: |
-          SDKV=$(find /opt/so6tc/Include -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | head -1)
-          if [ -z "$SDKV" ]; then echo "ERROR: /opt/so6tc/Include is empty" >&2; exit 1; fi
+          set -euo pipefail
+          # A zip packed on Windows has case-insensitive folders merged: MSVC include/ and
+          # SDK Include/<ver>/ both landed in include/ (same for lib/ and Lib/). Linux is
+          # case-sensitive, so alias the expected uppercase paths to the merged ones.
+          if [ ! -d /opt/so6tc/Include ] && [ -d /opt/so6tc/include ]; then
+            ln -s include /opt/so6tc/Include
+          fi
+          if [ ! -d /opt/so6tc/Lib ] && [ -d /opt/so6tc/lib ]; then
+            ln -s lib /opt/so6tc/Lib
+          fi
+          if [ ! -d /opt/so6tc/Include ]; then
+            echo "ERROR: /opt/so6tc/Include missing; zip root:" >&2
+            find /opt/so6tc -maxdepth 2 -type d | head -30 >&2
+            exit 1
+          fi
+          SDKV=$(find -L /opt/so6tc/Include -mindepth 1 -maxdepth 1 -type d -name '10.*' -printf '%f\n' | head -1)
+          if [ -z "$SDKV" ]; then
+            echo "ERROR: no SDK version directory under /opt/so6tc/Include" >&2
+            find -L /opt/so6tc/Include -maxdepth 2 -type d | head -30 >&2
+            exit 1
+          fi
           echo "Packed SDK version: $SDKV"
           sed -i "s|^SDKV=.*|SDKV=$SDKV|" scripts/env.sh
           grep '^SDKV=' scripts/env.sh

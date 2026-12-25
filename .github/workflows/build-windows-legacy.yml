@@ -1,4 +1,4 @@
-name: Build WWMVR (CN yysls.exe) [Windows VS - legacy]
+name: Build WWMVR CN (Windows VS - legacy)
 
 # Runs on GitHub's free windows runner: installs VS 2022 Build Tools (MSVC x64) + LLVM 22 + MinHook +
 # OpenXR 1.1.65, so no local toolchain.zip is needed. Produces dist/mod/dxgi.dll for CN yysls.exe.

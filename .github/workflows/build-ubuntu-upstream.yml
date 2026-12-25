@@ -1,4 +1,4 @@
-name: Build WWMVR (CN yysls.exe) [Ubuntu / upstream]
+name: Build WWMVR CN (Ubuntu - upstream)
 
 # Original upstream build path: ubuntu-latest + scripts/setup_env.sh + scripts/build_mod.sh.
 # Needs a toolchain.zip that you generated from your own licensed VS/SDK installation

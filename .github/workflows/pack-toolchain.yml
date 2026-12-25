@@ -1,0 +1,98 @@
+name: Pack toolchain.zip (MSVC + Windows SDK)
+
+# One-time helper: builds the toolchain.zip that the author's original Linux cross-compile
+# (scripts/setup_env.sh + scripts/build_mod.sh) expects, without installing Visual Studio locally.
+#
+# PRIVATE USE ONLY. The artifact contains Microsoft VC/CRT and Windows SDK headers and
+# import libraries, which are NOT licensed for public redistribution. Download it, delete
+# the workflow run/artifact, and store the zip in a PRIVATE repository or private release.
+# Never upload toolchain.zip to a public release, public branch, or public repository.
+on:
+  workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: "Windows SDK version to pack (blank = newest installed on runner)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: windows-2025
+    steps:
+      - name: Install VS 2022 Build Tools (MSVC x64) and Windows 11 SDK
+        shell: pwsh
+        run: |
+          $target = "C:\VS2022BT"
+          $msvc = Join-Path $target "VC\Tools\MSVC"
+          $kits = "C:\Program Files (x86)\Windows Kits\10"
+          $inst = Join-Path $env:RUNNER_TEMP "vs_BuildTools.exe"
+          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vs_BuildTools.exe" -OutFile $inst
+          Write-Host "Installing VS 2022 Build Tools (MSVC x64 + Windows 11 SDK 26100)..."
+          $p = Start-Process -FilePath $inst -ArgumentList @(
+            "--quiet", "--wait", "--norestart", "--nocache",
+            "--installPath", $target,
+            "--add", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "--add", "Microsoft.VisualStudio.Component.Windows11SDK.26100"
+          ) -Wait -PassThru
+          Write-Host "Installer exit code: $($p.ExitCode)"
+          if (-not (Test-Path $msvc)) { throw "MSVC toolset missing under $msvc" }
+          Write-Host "MSVC: $((Get-ChildItem $msvc -Name) -join ', ')"
+          $sdkRoot = Join-Path $kits "Include"
+          $available = Get-ChildItem $sdkRoot -Directory | Select-Object -ExpandProperty Name
+          Write-Host "Installed SDKs: $($available -join ', ')"
+          $sdk = "${{ inputs.sdk_version }}".Trim()
+          if (-not $sdk) {
+            $sdk = $available | Sort-Object { [version]($_ -replace '-.*$') } -Descending | Select-Object -First 1
+          }
+          if (-not (Test-Path (Join-Path $sdkRoot "$sdk\um"))) { throw "SDK $sdk not found" }
+          Write-Host "Selected SDK: $sdk"
+          "SDKVER=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TOOLCHAIN_ROOT=$target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Assemble the directory layout expected by setup_env.sh
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "so6tc_stage"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          $msvc = Join-Path $env:TOOLCHAIN_ROOT "VC\Tools\MSVC"
+          $mv = (Get-ChildItem $msvc -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $kits = "C:\Program Files (x86)\Windows Kits\10"
+          $sdk = $env:SDKVER
+
+          Copy-Item (Join-Path $mv "include") (Join-Path $stage "include") -Recurse
+          New-Item -ItemType Directory -Force (Join-Path $stage "lib") | Out-Null
+          Copy-Item (Join-Path $mv "lib\x64") (Join-Path $stage "lib\x64") -Recurse
+
+          foreach ($sub in @('ucrt', 'um', 'shared')) {
+            $dst = Join-Path $stage "Include\$sdk\$sub"
+            New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
+            Copy-Item (Join-Path $kits "Include\$sdk\$sub") $dst -Recurse
+          }
+          foreach ($sub in @('um', 'ucrt')) {
+            $dst = Join-Path $stage "Lib\$sdk\$sub\x64"
+            New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
+            Copy-Item (Join-Path $kits "Lib\$sdk\$sub\x64") $dst -Recurse
+          }
+          Get-ChildItem $stage -Name
+
+          $zip = Join-Path $env:RUNNER_TEMP "toolchain.zip"
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            & 7z a -tzip -mx=5 $zip "$stage\*" | Select-Object -Last 6
+          } else {
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          }
+          $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+          Write-Host "toolchain.zip created: $mb MB (MSVC $(Split-Path $mv -Leaf), SDK $sdk)"
+          "TCZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Upload toolchain.zip (PRIVATE USE ONLY - delete this run after download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-private
+          path: ${{ env.TCZIP }}
+          if-no-files-found: error
+          retention-days: 1

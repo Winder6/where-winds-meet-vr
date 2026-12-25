@@ -1,7 +1,11 @@
 name: Build WWMVR (CN yysls.exe)
 
-# Runs on GitHub's free windows runner: installs VS 2022 Build Tools (MSVC x64) + LLVM 22 + MinHook +
-# OpenXR 1.1.65, so no local toolchain.zip is needed. Produces dist/mod/dxgi.dll for CN yysls.exe.
+# Original upstream build path: ubuntu-latest + scripts/setup_env.sh + scripts/build_mod.sh.
+# Needs a toolchain.zip that you generated from your own licensed VS/SDK installation
+# (see pack-toolchain.yml). Store that zip PRIVATELY and point the workflow to it via
+# either:
+#   - secret TOOLCHAIN_URL         (direct download URL; optional secret TOOLCHAIN_TOKEN as Bearer)
+#   - vars.TOOLCHAIN_REPO + secret GH_PAT (a private repo with a toolchain.zip release asset)
 on:
   workflow_dispatch:
   push:
@@ -12,95 +16,99 @@ permissions:
 
 jobs:
   build:
-    # GitHub's current Windows images ship VS 18 (2026) without VC/Tools/MSVC, so install the
-    # VS 2022 Build Tools MSVC x64 toolset explicitly into a fixed, predictable path.
-    runs-on: windows-2025
+    runs-on: ubuntu-latest
+    # Skip gracefully on push until a private toolchain source is configured in repo settings.
+    env:
+      TOOLCHAIN_URL: ${{ secrets.TOOLCHAIN_URL }}
+      TOOLCHAIN_REPO: ${{ vars.TOOLCHAIN_REPO }}
+    if: env.TOOLCHAIN_URL != '' || env.TOOLCHAIN_REPO != ''
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install VS 2022 Build Tools (MSVC x64)
-        shell: pwsh
-        run: |
-          $target = "C:\VS2022BT"
-          $msvc = Join-Path $target "VC\Tools\MSVC"
-          if (-not (Test-Path $msvc)) {
-            $inst = Join-Path $env:RUNNER_TEMP "vs_BuildTools.exe"
-            Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vs_BuildTools.exe" -OutFile $inst
-            Write-Host "Installing VS 2022 Build Tools with MSVC x64 toolset..."
-            $p = Start-Process -FilePath $inst -ArgumentList @(
-              "--quiet", "--wait", "--norestart", "--nocache",
-              "--installPath", $target,
-              "--add", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
-            ) -Wait -PassThru
-            Write-Host "Installer exit code: $($p.ExitCode)"
-          }
-          if (-not (Test-Path $msvc)) { throw "MSVC toolset missing under $msvc" }
-          Write-Host "MSVC versions: $((Get-ChildItem $msvc -Name) -join ', ')"
-          $kits = "C:\Program Files (x86)\Windows Kits\10\Include"
-          Write-Host "SDK dir exists: $(Test-Path $kits)"
-          if (Test-Path $kits) { Write-Host "SDK versions: $((Get-ChildItem $kits -Name) -join ', ')" }
-          $vsUnix = '/' + $target.Substring(0,1).ToLower() + $target.Substring(2).Replace('\','/')
-          Write-Host "VSDIR=$vsUnix"
-          "VSDIR=$vsUnix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "VS_INSTALL_PATH=$target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Cache LLVM 22 and third-party deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/llvm22
+            /opt/so6deps
+          key: wwmvr-opt-${{ runner.os }}-llvm22.1.3-oxr1.1.65
 
-      - name: Install LLVM 22.1.3 (clang-cl / lld-link)
-        shell: pwsh
+      - name: Obtain toolchain.zip
+        env:
+          TOOLCHAIN_URL: ${{ secrets.TOOLCHAIN_URL }}
+          TOOLCHAIN_TOKEN: ${{ secrets.TOOLCHAIN_TOKEN }}
+          TOOLCHAIN_REPO: ${{ vars.TOOLCHAIN_REPO }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
-          $url  = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.3/LLVM-22.1.3-win64.exe"
-          $inst = Join-Path $env:RUNNER_TEMP "LLVM-22.1.3-win64.exe"
-          $dir  = Join-Path $env:RUNNER_TEMP "llvm22"
-          Invoke-WebRequest -Uri $url -OutFile $inst
-          Start-Process -FilePath $inst -ArgumentList "/S", "/D=$dir" -Wait -NoNewWindow
+          set -euo pipefail
+          if [ -n "${TOOLCHAIN_URL:-}" ]; then
+            echo "Fetching toolchain.zip from TOOLCHAIN_URL"
+            if [ -n "${TOOLCHAIN_TOKEN:-}" ]; then
+              curl -fsSL -H "Authorization: Bearer $TOOLCHAIN_TOKEN" -o toolchain.zip "$TOOLCHAIN_URL"
+            else
+              curl -fsSL -o toolchain.zip "$TOOLCHAIN_URL"
+            fi
+          elif [ -n "${TOOLCHAIN_REPO:-}" ]; then
+            echo "Fetching toolchain.zip release asset from $TOOLCHAIN_REPO"
+            gh release download -R "$TOOLCHAIN_REPO" --pattern 'toolchain.zip' --clobber
+          else
+            echo "ERROR: no toolchain source configured. Set secret TOOLCHAIN_URL, or vars.TOOLCHAIN_REPO + secret GH_PAT." >&2
+            exit 1
+          fi
+          ls -lh toolchain.zip
+          unzip -l toolchain.zip | head -20
 
-          # scripts/build_mod_vs.sh looks for clang-cl / lld-link in $VSDIR/VC/Tools/Llvm/x64/bin
-          $vsLlvm = Join-Path $env:VS_INSTALL_PATH "VC\Tools\Llvm"
-          New-Item -ItemType Directory -Force -Path "$vsLlvm\x64" | Out-Null
-          if (Test-Path "$vsLlvm\x64\bin") { Remove-Item "$vsLlvm\x64\bin" -Recurse -Force }
-          Copy-Item "$dir\bin" "$vsLlvm\x64\bin" -Recurse -Force
-          & "$dir\bin\clang-cl.exe" --version
-
-      - name: Fetch MinHook and OpenXR 1.1.65 loader
-        shell: pwsh
+      - name: Setup original Linux cross-compile environment
         run: |
-          $deps = Join-Path $env:RUNNER_TEMP "wwmvr_deps"
-          New-Item -ItemType Directory -Force -Path $deps | Out-Null
-          git clone --depth 1 https://github.com/TsudaKageyu/minhook.git (Join-Path $deps "minhook")
-          $zip = Join-Path $env:RUNNER_TEMP "openxr.zip"
-          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.65/openxr_loader_windows-1.1.65.zip" -OutFile $zip
-          $oxr = Join-Path $deps "openxr"
-          New-Item -ItemType Directory -Force -Path $oxr | Out-Null
-          Expand-Archive -Path $zip -DestinationPath $oxr -Force
-          "WWMVR_DEPS=$($deps -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          bash scripts/setup_env.sh toolchain.zip
 
-      - name: Build dxgi.dll
-        shell: bash
+      - name: Align SDKV with the packed Windows SDK version
         run: |
-          echo "VSDIR=$VSDIR MSVCVER=$MSVCVER SDKVER=$SDKVER WWMVR_DEPS=$WWMVR_DEPS"
-          bash scripts/build_mod_vs.sh
+          SDKV=$(find /opt/so6tc/Include -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | head -1)
+          if [ -z "$SDKV" ]; then echo "ERROR: /opt/so6tc/Include is empty" >&2; exit 1; fi
+          echo "Packed SDK version: $SDKV"
+          sed -i "s|^SDKV=.*|SDKV=$SDKV|" scripts/env.sh
+          grep '^SDKV=' scripts/env.sh
+
+      - name: Build dxgi.dll (original build_mod.sh)
+        run: |
+          set -euo pipefail
+          if ! bash scripts/build_mod.sh; then
+            echo "Original build failed; retrying with /arch:AVX (clang-cl 22 + newer MSVC/SDK headers can emit undefined SSE intrinsics)"
+            sed -i 's|/nologo /MT |/nologo /MT /arch:AVX |' scripts/env.sh
+            bash scripts/build_mod.sh
+          fi
+          python3 - <<'PY'
+          d = open('dist/mod/dxgi.dll', 'rb').read()
+          print('dxgi.dll bytes:', len(d))
+          print('yysls.exe string present:', b'y\x00y\x00s\x00l\x00s\x00.\x00e\x00x\x00e\x00' in d)
+          print('wwm.exe string present:', b'w\x00w\x00m\x00.\x00e\x00x\x00e\x00' in d)
+          PY
+          ls -lh dist/mod/
 
       - name: Upload dxgi.dll
         uses: actions/upload-artifact@v4
         with:
           name: WWMVR_CN_dxgi
-          path: "**/dist/mod/dxgi.dll"
+          path: |
+            dist/mod/dxgi.dll
+            dist/mod/openxr_loader.dll
           if-no-files-found: error
 
-      # Also publish to a lightweight `build` branch so the DLL can be downloaded
-      # without GitHub login (Actions artifacts require authentication).
+      # Publish to a lightweight `build` branch so the DLL can be downloaded without GitHub login.
       - name: Publish dxgi.dll to build branch
         shell: bash
         run: |
           set -euo pipefail
-          DLL="$(find "$GITHUB_WORKSPACE" -path '*/dist/mod/dxgi.dll' | head -1)"
-          cp "$DLL" "$RUNNER_TEMP/dxgi.dll"
-          cd "$GITHUB_WORKSPACE"
+          cp dist/mod/dxgi.dll "$RUNNER_TEMP/dxgi.dll"
+          cp dist/mod/openxr_loader.dll "$RUNNER_TEMP/openxr_loader.dll"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan build
           git rm -rf --cached . -q
           cp "$RUNNER_TEMP/dxgi.dll" ./dxgi.dll
-          git add -f dxgi.dll
+          cp "$RUNNER_TEMP/openxr_loader.dll" ./openxr_loader.dll
+          git add -f dxgi.dll openxr_loader.dll
           git commit -m "Build dxgi.dll from ${{ github.sha }}"
           git push -f origin HEAD:build

@@ -18,10 +18,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     # Skip gracefully on push until a private toolchain source is configured in repo settings.
-    env:
-      TOOLCHAIN_URL: ${{ secrets.TOOLCHAIN_URL }}
-      TOOLCHAIN_REPO: ${{ vars.TOOLCHAIN_REPO }}
-    if: env.TOOLCHAIN_URL != '' || env.TOOLCHAIN_REPO != ''
+    # Note: job-level `if` cannot reference `env` (only vars/github/needs/matrix/inputs).
+    if: vars.TOOLCHAIN_REPO != ''
     steps:
       - name: Checkout
         uses: actions/checkout@v4

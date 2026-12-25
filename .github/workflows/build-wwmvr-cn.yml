@@ -1,7 +1,7 @@
 name: Build WWMVR (CN yysls.exe)
 
-# Runs on GitHub's free windows-latest runner: Visual Studio 2022 + MSVC STL + Windows SDK are preinstalled,
-# so no local toolchain.zip is needed. Produces dist/mod/dxgi.dll with the yysls.exe process-name fix applied.
+# Runs on GitHub's free windows runner: installs VS 2022 Build Tools (MSVC x64) + LLVM 22 + MinHook +
+# OpenXR 1.1.65, so no local toolchain.zip is needed. Produces dist/mod/dxgi.dll for CN yysls.exe.
 on:
   workflow_dispatch:
   push:
@@ -12,33 +12,38 @@ permissions:
 
 jobs:
   build:
-    # windows-2025 ships Visual Studio 2022 (17.x) with MSVC x64 toolset + Windows SDK 10.0.26100.
-    # windows-latest has rolled to VS 18 (2026) without VC/Tools/MSVC, which breaks the build.
+    # GitHub's current Windows images ship VS 18 (2026) without VC/Tools/MSVC, so install the
+    # VS 2022 Build Tools MSVC x64 toolset explicitly into a fixed, predictable path.
     runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Locate Visual Studio and Windows SDK
+      - name: Install VS 2022 Build Tools (MSVC x64)
         shell: pwsh
         run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-          Write-Host "vswhere exists: $(Test-Path $vswhere)"
-          $vs = (& $vswhere -latest -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
-          Write-Host "VS installation: '$vs'"
-          if (-not $vs) { throw "vswhere could not locate VS 2022 (17.x) with MSVC x64 toolset" }
-          Write-Host "VS root entries: $((Get-ChildItem $vs -Name) -join ', ')"
-          $msvc = Join-Path $vs "VC\Tools\MSVC"
-          Write-Host "MSVC dir '$msvc' exists: $(Test-Path $msvc)"
+          $target = "C:\VS2022BT"
+          $msvc = Join-Path $target "VC\Tools\MSVC"
+          if (-not (Test-Path $msvc)) {
+            $inst = Join-Path $env:RUNNER_TEMP "vs_BuildTools.exe"
+            Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vs_BuildTools.exe" -OutFile $inst
+            Write-Host "Installing VS 2022 Build Tools with MSVC x64 toolset..."
+            $p = Start-Process -FilePath $inst -ArgumentList @(
+              "--quiet", "--wait", "--norestart", "--nocache",
+              "--installPath", $target,
+              "--add", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+            ) -Wait -PassThru
+            Write-Host "Installer exit code: $($p.ExitCode)"
+          }
           if (-not (Test-Path $msvc)) { throw "MSVC toolset missing under $msvc" }
           Write-Host "MSVC versions: $((Get-ChildItem $msvc -Name) -join ', ')"
           $kits = "C:\Program Files (x86)\Windows Kits\10\Include"
           Write-Host "SDK dir exists: $(Test-Path $kits)"
           if (Test-Path $kits) { Write-Host "SDK versions: $((Get-ChildItem $kits -Name) -join ', ')" }
-          $vsUnix = '/' + $vs.Substring(0,1).ToLower() + $vs.Substring(2).Replace('\','/')
+          $vsUnix = '/' + $target.Substring(0,1).ToLower() + $target.Substring(2).Replace('\','/')
           Write-Host "VSDIR=$vsUnix"
           "VSDIR=$vsUnix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "VS_INSTALL_PATH=$vs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VS_INSTALL_PATH=$target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install LLVM 22.1.3 (clang-cl / lld-link)
         shell: pwsh

@@ -1,0 +1,58 @@
+name: Build WWMVR (CN yysls.exe)
+
+# Runs on GitHub's free windows-latest runner: Visual Studio 2022 + MSVC STL + Windows SDK are preinstalled,
+# so no local toolchain.zip is needed. Produces dist/mod/dxgi.dll with the yysls.exe process-name fix applied.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install LLVM 22.1.3 (clang-cl / lld-link)
+        shell: pwsh
+        run: |
+          $url  = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.3/LLVM-22.1.3-win64.exe"
+          $inst = Join-Path $env:RUNNER_TEMP "LLVM-22.1.3-win64.exe"
+          $dir  = Join-Path $env:RUNNER_TEMP "llvm22"
+          Invoke-WebRequest -Uri $url -OutFile $inst
+          Start-Process -FilePath $inst -ArgumentList "/S", "/D=$dir" -Wait -NoNewWindow
+
+          # scripts/build_mod_vs.sh looks for clang-cl / lld-link in $VSDIR/VC/Tools/Llvm/x64/bin
+          $vsLlvm = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm"
+          New-Item -ItemType Directory -Force -Path "$vsLlvm\x64" | Out-Null
+          if (Test-Path "$vsLlvm\x64\bin") { Remove-Item "$vsLlvm\x64\bin" -Recurse -Force }
+          Copy-Item "$dir\bin" "$vsLlvm\x64\bin" -Recurse -Force
+          & "$dir\bin\clang-cl.exe" --version
+
+      - name: Fetch MinHook and OpenXR 1.1.65 loader
+        shell: pwsh
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP "wwmvr_deps"
+          New-Item -ItemType Directory -Force -Path $deps | Out-Null
+          git clone --depth 1 https://github.com/TsudaKageyu/minhook.git (Join-Path $deps "minhook")
+          $zip = Join-Path $env:RUNNER_TEMP "openxr.zip"
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.65/openxr_loader_windows-1.1.65.zip" -OutFile $zip
+          $oxr = Join-Path $deps "openxr"
+          New-Item -ItemType Directory -Force -Path $oxr | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $oxr -Force
+          "WWMVR_DEPS=$($deps -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build dxgi.dll
+        shell: bash
+        env:
+          VSDIR: "/c/Program Files/Microsoft Visual Studio/2022/Enterprise"
+        run: |
+          bash scripts/build_mod_vs.sh
+
+      - name: Upload dxgi.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: WWMVR_CN_dxgi
+          path: "**/dist/mod/dxgi.dll"
+          if-no-files-found: error

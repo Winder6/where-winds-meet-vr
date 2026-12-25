@@ -52,7 +52,8 @@ bool IsTargetProcess() {
     wchar_t path[MAX_PATH]; GetModuleFileNameW(nullptr, path, MAX_PATH);
     const wchar_t* name = wcsrchr(path, L'\\');
     name = name ? name + 1 : path;
-    return _wcsicmp(name, L"wwm.exe") == 0;
+    // CN (NetEase launcher) uses yysls.exe; overseas build uses wwm.exe.
+    return _wcsicmp(name, L"wwm.exe") == 0 || _wcsicmp(name, L"yysls.exe") == 0;
 }
 
 void LogExeInfo() {
